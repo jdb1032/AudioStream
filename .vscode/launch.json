@@ -1,0 +1,28 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            // Launch the Standalone build under the MSVC debugger.
+            // DBG() output appears in VSCode's "Debug Console" tab.
+            // Press F5 to start, F9 to set breakpoints, F10/F11 to step.
+            "name": "Debug Standalone",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/AudioStream_artefacts/Debug/Standalone/AudioStream.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "console": "integratedTerminal",
+            "visualizerFile": "${workspaceFolder}/.vscode/AudioStream.natvis"
+        },
+        {
+            // Attach to an already-running process (useful for DAW plugin debugging).
+            // Run: Debug > Start Debugging after launching your DAW manually.
+            "name": "Attach to Process",
+            "type": "cppvsdbg",
+            "request": "attach",
+            "processId": "${command:pickProcess}"
+        }
+    ]
+}

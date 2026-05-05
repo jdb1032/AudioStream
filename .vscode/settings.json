@@ -1,0 +1,24 @@
+{
+    // CMake Tools — tells VSCode where the build folder is and which config to use
+    "cmake.buildDirectory": "${workspaceFolder}/build",
+    "cmake.generator": "Visual Studio 17 2022",
+    "cmake.buildType": "Debug",
+
+    // Default debug target when you press F5 via CMake Tools
+    "cmake.debugConfig": {
+        "name": "Debug Standalone",
+        "type": "cppvsdbg",
+        "request": "launch",
+        "program": "${workspaceFolder}/build/AudioStream_artefacts/Debug/Standalone/AudioStream.exe",
+        "cwd": "${workspaceFolder}"
+    },
+
+    // C/C++ IntelliSense — point at the MSVC compiler
+    "C_Cpp.default.compilerPath": "D:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/cl.exe",
+    "C_Cpp.default.cppStandard": "c++20",
+    "C_Cpp.default.intelliSenseMode": "windows-msvc-x64",
+
+    // Keep the editor tidy
+    "editor.formatOnSave": true,
+    "editor.tabSize": 4
+}

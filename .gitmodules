@@ -1,0 +1,14 @@
+# JUCE is not a submodule — it lives at ../JUCE (sibling folder, cloned separately)
+# See CMakeLists.txt: add_subdirectory("../JUCE" ...)
+[submodule "modules/melatonin_inspector"]
+	path = modules/melatonin_inspector
+	url = https://github.com/sudara/melatonin_inspector.git
+	branch = main
+[submodule "cmake"]
+	path = cmake
+	url = https://github.com/sudara/cmake-includes.git
+	branch = main
+[submodule "modules/clap-juce-extensions"]
+	path = modules/clap-juce-extensions
+	url = https://github.com/free-audio/clap-juce-extensions.git
+	branch = main
