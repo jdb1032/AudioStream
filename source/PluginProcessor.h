@@ -60,9 +60,20 @@ public:
     // The sample rate set by the host in prepareToPlay — needed by the encoder.
     double currentSampleRate { 44100.0 };
 
-    // Convenience accessors for the editor (diagnostics + UI in Phase 5).
+    // Convenience accessors for the editor.
     AudioEncoder* getAudioEncoder()   const noexcept { return audioEncoder.get(); }
     StreamServer* getStreamServer()   const noexcept { return streamServer.get(); }
+
+    // Preferred streaming ports — persisted with project state so each instance
+    // reclaims the same URL on DAW reload. The server auto-increments from these
+    // if they are already taken by another running instance.
+    int  getPreferredWsPort()   const noexcept { return preferredWsPort; }
+    int  getPreferredHttpPort() const noexcept { return preferredHttpPort; }
+    void updatePreferredPorts (int ws, int http) noexcept
+    {
+        preferredWsPort   = ws;
+        preferredHttpPort = http;
+    }
 
 private:
     // Owns the encoding thread and Opus state.
@@ -70,11 +81,16 @@ private:
 
     // Owns the WebSocket + HTTP servers.
     std::unique_ptr<StreamServer> streamServer;
+
     // SPSC lock-free FIFO — audio thread is producer, network thread is consumer.
     // Must NOT be accessed with locks on the audio thread.
     juce::AbstractFifo abstractFifo { ringBufferCapacity };
     juce::AudioBuffer<float> ringBuffer;  // backing store, allocated in prepareToPlay()
     int numChannels { 2 };
+
+    // Saved in getStateInformation / restored in setStateInformation.
+    int preferredWsPort   { 8765 };
+    int preferredHttpPort { 8766 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginProcessor)
 };

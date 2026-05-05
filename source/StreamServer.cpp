@@ -5,6 +5,46 @@
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <juce_core/juce_core.h>
 
+#include <set>
+
+//==============================================================================
+// Process-wide port registry.
+//
+// ixwebsocket sets SO_REUSEADDR on Windows, which (unlike Linux) lets a second
+// socket bind to an already-occupied port without error.  Trying to detect
+// conflicts via bind() therefore doesn't work on Windows.  Instead we keep a
+// process-wide set of claimed WS ports — all plugin instances share the same
+// DAW process, so a static set is sufficient.
+//==============================================================================
+namespace
+{
+    juce::CriticalSection portRegistryLock;
+    std::set<int>         claimedWsPorts;
+
+    // Atomically claim the first free WS port >= preferredPort (stepping by 2).
+    // Returns -1 if no port is available within maxAttempts.
+    int claimWsPort (int preferredPort, int maxAttempts = 10)
+    {
+        juce::ScopedLock sl (portRegistryLock);
+        for (int i = 0; i < maxAttempts; ++i)
+        {
+            const int candidate = preferredPort + i * 2;
+            if (claimedWsPorts.count (candidate) == 0)
+            {
+                claimedWsPorts.insert (candidate);
+                return candidate;
+            }
+        }
+        return -1;
+    }
+
+    void releaseWsPort (int port)
+    {
+        juce::ScopedLock sl (portRegistryLock);
+        claimedWsPorts.erase (port);
+    }
+} // namespace
+
 //==============================================================================
 // Listener page — served over HTTP so the browser can load WASM from CDN.
 // %%WS_PORT%% is replaced at runtime with the actual WebSocket port number.
@@ -412,27 +452,54 @@ StreamServer::~StreamServer()
 //==============================================================================
 void StreamServer::startServer (int wsPort, int httpPort)
 {
-    stopServer();
+    stopServer(); // releases any previously claimed port (no-op if not running)
 
-    currentWsPort   = wsPort;
-    currentHttpPort = httpPort;
-
-    // Build the listener page with the correct WebSocket port baked in.
-    listenerHtml = juce::String::fromUTF8 (kListenerHtmlTemplate)
-                       .replace ("%%WS_PORT%%", juce::String (wsPort));
-
-    // Start broadcast thread (WebSocket server on wsPort).
-    broadcastThread = std::make_unique<BroadcastThread> (encoderRef, numClients);
-    if (! broadcastThread->start (wsPort))
+    // -------------------------------------------------------------------------
+    // Claim a free WS port from the process-wide registry.
+    //
+    // SO_REUSEADDR on Windows lets any socket bind to an occupied port without
+    // error, so we cannot rely on bind() to detect conflicts.  The registry
+    // (claimWsPort / releaseWsPort) gives us a reliable process-wide view of
+    // which ports are already in use by other plugin instances in this DAW.
+    //
+    //   Instance 1 → WS 8765 / HTTP 8766
+    //   Instance 2 → WS 8767 / HTTP 8768  (8765 already claimed)
+    //   Instance 3 → WS 8769 / HTTP 8770  …
+    // -------------------------------------------------------------------------
+    const int assignedWs   = claimWsPort (wsPort);
+    if (assignedWs == -1)
     {
+        DBG ("StreamServer: no free WebSocket port available (all 10 pairs taken)");
+        return;
+    }
+    const int assignedHttp = httpPort + (assignedWs - wsPort);
+
+    if (assignedWs != wsPort)
+        DBG ("StreamServer: port " + juce::String (wsPort) + " already claimed, "
+             "using " + juce::String (assignedWs));
+
+    // Actually bind the socket.  If this fails despite the registry saying the
+    // port is free (e.g., a non-plugin process is using it), release the claim
+    // and bail out rather than retrying — rare edge case, user can click again.
+    broadcastThread = std::make_unique<BroadcastThread> (encoderRef, numClients);
+    if (! broadcastThread->start (assignedWs))
+    {
+        releaseWsPort (assignedWs);
         broadcastThread.reset();
-        DBG ("StreamServer: failed to start WebSocket server");
+        DBG ("StreamServer: socket bind failed on port " + juce::String (assignedWs));
         return;
     }
 
-    // Start HTTP thread (listener page on httpPort).
+    currentWsPort   = assignedWs;
+    currentHttpPort = assignedHttp;
+
+    // Build the listener page with the actual WS port baked in.
+    listenerHtml = juce::String::fromUTF8 (kListenerHtmlTemplate)
+                       .replace ("%%WS_PORT%%", juce::String (currentWsPort));
+
+    // Start HTTP thread (serves the listener page on httpPort).
     httpThread = std::make_unique<HttpThread>();
-    if (! httpThread->start (httpPort, listenerHtml))
+    if (! httpThread->start (currentHttpPort, listenerHtml))
     {
         httpThread.reset();
         DBG ("StreamServer: failed to start HTTP server (listener page unavailable)");
@@ -444,8 +511,13 @@ void StreamServer::startServer (int wsPort, int httpPort)
 
 void StreamServer::stopServer()
 {
-    if (broadcastThread) { broadcastThread->stop(); broadcastThread.reset(); }
-    if (httpThread)      { httpThread->stop();      httpThread.reset(); }
+    if (broadcastThread)
+    {
+        releaseWsPort (currentWsPort); // give back the claimed port before tearing down
+        broadcastThread->stop();
+        broadcastThread.reset();
+    }
+    if (httpThread) { httpThread->stop(); httpThread.reset(); }
     numClients.store (0);
 }
 
@@ -464,9 +536,12 @@ juce::String StreamServer::getListenerURL() const
 
     for (auto& addr : addrs)
     {
-        const auto s = addr.toString();
-        if (s == "127.0.0.1")       continue; // loopback
-        if (s.startsWith ("169.254")) continue; // APIPA link-local — unreachable from other devices
+        const auto s         = addr.toString();
+        const int  firstOctet = s.upToFirstOccurrenceOf (".", false, false).getIntValue();
+
+        if (s == "127.0.0.1")        continue; // loopback
+        if (s.startsWith ("169.254")) continue; // APIPA link-local
+        if (firstOctet >= 224)        continue; // multicast (224-239) and reserved (240+)
         {
             ip = s;
             break;

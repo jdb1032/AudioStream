@@ -148,9 +148,22 @@ void PluginEditor::toggleStreaming()
     if (server == nullptr) return;
 
     if (server->isRunning())
+    {
         server->stopServer();
+    }
     else
-        server->startServer (8765, 8766);
+    {
+        // Use the ports saved from the last session (or defaults 8765/8766).
+        // startServer() auto-increments if those ports are taken by another instance.
+        server->startServer (processorRef.getPreferredWsPort(),
+                             processorRef.getPreferredHttpPort());
+
+        // Write back whatever ports were actually bound so getStateInformation()
+        // saves the real URL — next reload will try these ports first.
+        if (server->isRunning())
+            processorRef.updatePreferredPorts (server->getWsPort(),
+                                               server->getHttpPort());
+    }
 
     updateUI();
 }

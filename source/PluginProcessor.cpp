@@ -164,13 +164,32 @@ juce::AudioProcessorEditor* PluginProcessor::createEditor()
 //==============================================================================
 void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    juce::ignoreUnused (destData);
-    // State persistence will be added when plugin parameters are introduced.
+    // Persist the preferred ports so each plugin instance reclaims the same
+    // listener URL when the DAW project is reloaded.
+    //
+    // If the server is currently running we save the *actual* bound ports
+    // (which may differ from the defaults after auto-increment).
+    // If it is not running we save whatever was last successfully bound —
+    // the server will try those ports first on the next Start press.
+    auto* server = streamServer.get();
+    const int wsPort   = (server && server->isRunning()) ? server->getWsPort()
+                                                         : preferredWsPort;
+    const int httpPort = (server && server->isRunning()) ? server->getHttpPort()
+                                                         : preferredHttpPort;
+
+    juce::XmlElement xml ("AudioStreamState");
+    xml.setAttribute ("wsPort",   wsPort);
+    xml.setAttribute ("httpPort", httpPort);
+    copyXmlToBinary (xml, destData);
 }
 
 void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    juce::ignoreUnused (data, sizeInBytes);
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
+        preferredWsPort   = xml->getIntAttribute ("wsPort",   8765);
+        preferredHttpPort = xml->getIntAttribute ("httpPort", 8766);
+    }
 }
 
 //==============================================================================
