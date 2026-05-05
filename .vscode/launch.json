@@ -1,6 +1,7 @@
 {
     "version": "0.2.0",
     "configurations": [
+        
         {
             // Launch the Standalone build under the MSVC debugger.
             // DBG() output appears in VSCode's "Debug Console" tab.
@@ -8,6 +9,7 @@
             "name": "Debug Standalone",
             "type": "cppvsdbg",
             "request": "launch",
+            "preLaunchTask": "cmake-build",
             "program": "${workspaceFolder}/build/AudioStream_artefacts/Debug/Standalone/AudioStream.exe",
             "args": [],
             "stopAtEntry": false,

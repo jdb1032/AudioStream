@@ -1,0 +1,30 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            // Builds the Debug configuration before F5 launches the debugger.
+            // Runs under cmd.exe so cmake's actual exit code is used —
+            // PowerShell incorrectly sets $? = false when cmake writes linker
+            // warnings to stderr, causing VSCode to report a false failure.
+            "label": "cmake-build",
+            "type": "shell",
+            "command": "cmake --build \"${workspaceFolder}/build\" --config Debug",
+            "options": {
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/d", "/c"]
+                }
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared",
+                "clear": false
+            },
+            "problemMatcher": "$msCompile"
+        }
+    ]
+}

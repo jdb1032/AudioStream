@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "AudioEncoder.h"
+#include "StreamServer.h"
 #include "PluginEditor.h"
 
 //==============================================================================
@@ -14,6 +15,7 @@ PluginProcessor::PluginProcessor()
                       )
 {
     audioEncoder = std::make_unique<AudioEncoder> (*this);
+    streamServer = std::make_unique<StreamServer> (*audioEncoder);
 }
 
 PluginProcessor::~PluginProcessor()
@@ -39,10 +41,16 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     // Start the encoding thread with the host's sample rate and channel count.
     // Phase 5 will move this behind a UI start/stop button.
     audioEncoder->startEncoding (sampleRate, numChannels);
+
+    // Start the WebSocket + HTTP servers.
+    // Listener URL is logged to the debug console — Phase 5 adds it to the GUI.
+    streamServer->startServer (8765, 8766);
+    DBG ("Listener URL: " + streamServer->getListenerURL());
 }
 
 void PluginProcessor::releaseResources()
 {
+    streamServer->stopServer();
     audioEncoder->stopEncoding();
     abstractFifo.reset();
 }

@@ -49,7 +49,7 @@ void AudioEncoder::startEncoding (double sampleRate, int numChannels)
 
     if (! initOpusEncoder())
     {
-        DBG ("AudioEncoder: failed to create Opus encoder — encoding disabled");
+        DBG ("AudioEncoder: failed to create Opus encoder - encoding disabled");
         return;
     }
 
@@ -126,8 +126,10 @@ void AudioEncoder::processAvailableSamples()
         return;
 
     // Pull as many samples as we can fit without overflowing the accumulation buffer.
+    // Also cap to readBuffer's capacity — it is sized to exactly inputSamplesPerFrame.
     const int space  = accumulationBuffer.getNumSamples() - accumulationFill;
-    const int toRead = juce::jmin (processorRef.getNumSamplesAvailable(), space);
+    const int toRead = juce::jmin (processorRef.getNumSamplesAvailable(),
+                                   juce::jmin (space, readBuffer.getNumSamples()));
 
     if (toRead <= 0)
         return;

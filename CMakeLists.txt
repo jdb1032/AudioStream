@@ -66,6 +66,19 @@ CPMAddPackage(
         "OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF"
 )
 
+# ixwebsocket — WebSocket server for streaming Opus packets to browser clients.
+# TLS and zlib disabled: we run local/LAN only in Phase 4; HTTPS added in Phase 6.
+CPMAddPackage(
+    NAME ixwebsocket
+    GITHUB_REPOSITORY machinezone/IXWebSocket
+    GIT_TAG v11.4.5
+    OPTIONS
+        "USE_TLS OFF"
+        "USE_ZLIB OFF"
+        "IXWEBSOCKET_INSTALL OFF"
+        "BUILD_SHARED_LIBS OFF"
+)
+
 # Add CLAP format (disabled until needed)
 # add_subdirectory(modules/clap-juce-extensions EXCLUDE_FROM_ALL)
 
@@ -159,6 +172,7 @@ target_link_libraries(SharedCode
     INTERFACE
     Assets
     opus                        # libopus static — Opus encoder/decoder
+    ixwebsocket                 # WebSocket server for browser streaming
     # melatonin_inspector       # disabled until needed
     juce_audio_utils
     juce_audio_processors

@@ -8,7 +8,8 @@
 
 #include <memory>
 
-class AudioEncoder; // forward declare — keeps compile times fast
+class AudioEncoder;  // forward declare — keeps compile times fast
+class StreamServer;  // forward declare
 
 class PluginProcessor : public juce::AudioProcessor
 {
@@ -59,13 +60,16 @@ public:
     // The sample rate set by the host in prepareToPlay — needed by the encoder.
     double currentSampleRate { 44100.0 };
 
-    // Convenience accessor — lets the editor query encoder state for diagnostics.
-    AudioEncoder* getAudioEncoder() const noexcept { return audioEncoder.get(); }
+    // Convenience accessors for the editor (diagnostics + UI in Phase 5).
+    AudioEncoder* getAudioEncoder()   const noexcept { return audioEncoder.get(); }
+    StreamServer* getStreamServer()   const noexcept { return streamServer.get(); }
 
 private:
     // Owns the encoding thread and Opus state.
-    // Starts automatically in prepareToPlay; UI start/stop button added in Phase 5.
     std::unique_ptr<AudioEncoder> audioEncoder;
+
+    // Owns the WebSocket + HTTP servers.
+    std::unique_ptr<StreamServer> streamServer;
     // SPSC lock-free FIFO — audio thread is producer, network thread is consumer.
     // Must NOT be accessed with locks on the audio thread.
     juce::AbstractFifo abstractFifo { ringBufferCapacity };
