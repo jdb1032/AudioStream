@@ -457,16 +457,18 @@ bool StreamServer::isRunning() const noexcept
 
 juce::String StreamServer::getListenerURL() const
 {
-    // Prefer the machine's LAN IP so the URL works from other devices too.
+    // Prefer a real LAN IP so the URL works from phones / other devices too.
+    // Fall back to "localhost" if no suitable address is found.
     juce::String ip = "localhost";
     const auto addrs = juce::IPAddress::getAllAddresses (false); // false = IPv4 only
 
     for (auto& addr : addrs)
     {
-        // getAllAddresses(false) already filters to IPv4 — skip loopback only.
-        if (addr.toString() != "127.0.0.1")
+        const auto s = addr.toString();
+        if (s == "127.0.0.1")       continue; // loopback
+        if (s.startsWith ("169.254")) continue; // APIPA link-local — unreachable from other devices
         {
-            ip = addr.toString();
+            ip = s;
             break;
         }
     }

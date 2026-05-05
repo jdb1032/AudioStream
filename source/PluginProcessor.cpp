@@ -39,18 +39,15 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     abstractFifo.reset();
 
     // Start the encoding thread with the host's sample rate and channel count.
-    // Phase 5 will move this behind a UI start/stop button.
+    // The encoder runs continuously; start/stop of the server is driven by the
+    // GUI button in PluginEditor, not by the audio lifecycle.
     audioEncoder->startEncoding (sampleRate, numChannels);
-
-    // Start the WebSocket + HTTP servers.
-    // Listener URL is logged to the debug console — Phase 5 adds it to the GUI.
-    streamServer->startServer (8765, 8766);
-    DBG ("Listener URL: " + streamServer->getListenerURL());
 }
 
 void PluginProcessor::releaseResources()
 {
-    streamServer->stopServer();
+    // Stop the encoder only — the server stays alive so the browser stays connected
+    // across DAW transport stop/start. The StreamServer destructor handles final cleanup.
     audioEncoder->stopEncoding();
     abstractFifo.reset();
 }
