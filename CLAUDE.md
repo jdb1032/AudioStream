@@ -1,347 +1,337 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code when working with code in this repository.
+This file is the single source of truth for Claude Code when working in this repository.
+Update it at the end of every phase before running `/compact`.
 
 ---
 
 ## Project Overview
 
-**AudioStream** by **1032 Studios** — a Windows DAW audio insert plugin that streams the audio signal from a DAW track to a browser over a local network (similar to Waves Stream / Audiomovers Listento). Built with CMake, JUCE, libopus, and ixwebsocket on the Pamplejuce template.
+**AudioStream** by **1032 Studios** — a Windows DAW audio insert plugin that streams live audio from any DAW track to a browser tab over LAN or the internet (similar to Waves Stream / Audiomovers Listento). Built with CMake, JUCE, libopus, and ixwebsocket on the Pamplejuce template.
 
-**Current status: Phases 1–5 complete and working. Phase 6 (cloud relay) is next.**
+**Phases 1–6b are complete and working.**
 
 ---
 
 ## Build System
 
-### CMake Configuration
-- Build folder: `D:\Program Files\Plugin Dev\AudioStream\build\`
-- JUCE lives at sibling path: `D:\Program Files\Plugin Dev\JUCE\`
-- Build formats: **Standalone** and **VST3** only (AAX excluded — requires Avid agreement)
+| Setting | Value |
+|---|---|
+| Build folder | `D:\Program Files\Plugin Dev\AudioStream\build\` |
+| JUCE location | `D:\Program Files\Plugin Dev\JUCE\` (sibling folder) |
+| Formats built | Standalone + VST3 only |
+| Build command | `cmake --build "D:\Program Files\Plugin Dev\AudioStream\build" --config Debug` |
 
-### Build Commands
-```bash
-# Configure (run once, or after CMakeLists.txt changes)
-cmake -B build
-
-# Build Debug (used during development)
-cmake --build build --config Debug
-
-# Build Release
-cmake --build build --config Release
-```
-
-### VS Code Integration
-- **`.vscode/tasks.json`** — defines `cmake-build` task using `cmd.exe /d /c` (NOT PowerShell)
-- **`.vscode/launch.json`** — Debug Standalone config has `"preLaunchTask": "cmake-build"` so F5 always rebuilds
-
-> **CRITICAL — use cmd.exe for build tasks, not PowerShell**: PowerShell sets `$?=false`
-> when any native command writes to stderr, so a successful cmake build falsely reports
-> exit code 1. `cmd.exe` uses the real process exit code.
+### VS Code integration
+- **`.vscode/tasks.json`** — `cmake-build` task uses `cmd.exe /d /c` (NOT PowerShell — see gotcha §6)
+- **`.vscode/launch.json`** — Debug Standalone config has `"preLaunchTask": "cmake-build"` so F5 rebuilds first
 
 ---
 
 ## Project Identity (CMakeLists.txt)
 
-| Setting | Value |
+| Key | Value |
 |---|---|
-| `PROJECT_NAME` | `AudioStream` |
-| `PRODUCT_NAME` | `AudioStream` |
+| `PROJECT_NAME` / `PRODUCT_NAME` | `AudioStream` |
 | `COMPANY_NAME` | `1032 Studios` |
 | `BUNDLE_ID` | `com.1032studios.audiostream` |
 | `PLUGIN_MANUFACTURER_CODE` | `TosS` |
 | `PLUGIN_CODE` | `AuSt` |
 | `FORMATS` | `Standalone VST3` |
 
+### CPM dependencies
+| Library | Version | CMake options |
+|---|---|---|
+| libopus | v1.5.2 | `OPUS_BUILD_SHARED_LIBRARY OFF`, testing/programs/install OFF |
+| ixwebsocket | v11.4.5 | `USE_TLS OFF`, `USE_ZLIB OFF`, `IXWEBSOCKET_INSTALL OFF`, `BUILD_SHARED_LIBS OFF` |
+
+> **TLS is OFF** — the plugin's ixwebsocket client can only make `ws://` connections, not `wss://`. Cloudflare/VPS TLS is handled server-side. Phase 6c (VPS) will need TLS enabled if the plugin ever connects remotely.
+
 ---
 
 ## Source Files
 
-All source files live in `source/`. CMakeLists.txt uses `GLOB_RECURSE` so new files are picked up automatically.
+All files in `source/` are glob-picked by CMakeLists.txt (`GLOB_RECURSE`) — new files are included automatically.
 
 | File | Role |
 |---|---|
 | `PluginProcessor.h/.cpp` | JUCE AudioProcessor — ring buffer, state persistence |
-| `PluginEditor.h/.cpp` | JUCE AudioProcessorEditor — GUI (toggle button, URL, status) |
+| `PluginEditor.h/.cpp` | JUCE AudioProcessorEditor — full GUI |
 | `AudioEncoder.h/.cpp` | Background thread — pulls audio, resamples, Opus-encodes |
-| `StreamServer.h/.cpp` | WebSocket broadcast server + HTTP listener page server |
+| `StreamServer.h/.cpp` | Local WebSocket broadcast + HTTP listener page server |
+| `CloudRelayClient.h/.cpp` | Background thread — WS client pushing Opus to relay server |
 
 ---
 
-## Architecture: Data Flow
+## Architecture: Full Data Flow
 
 ```
 DAW audio thread
-    ↓  processBlock() — lock-free write
-AbstractFifo + AudioBuffer<float> ring buffer  (capacity: 192 000 samples ≈ 2s@96kHz)
-    ↓  readFromRingBuffer() — lock-free read
-AudioEncoder thread  (juce::Thread)
+    ↓  processBlock() — AbstractFifo lock-free write
+AudioBuffer<float> ring buffer  (192 000 samples capacity)
+    ↓  readFromRingBuffer() — AbstractFifo lock-free read
+AudioEncoder thread  ("AudioStream Encoder")
     ↓  LagrangeInterpolator  (host rate → 48 kHz)
-    ↓  opus_encode_float()  (960 samples = 20 ms frames)
-    ↓  packetQueue (mutex-gated std::queue)
-BroadcastThread  (ix::WebSocketServer)
-    ↓  sendBinary() to all connected WebSocket clients
-Browser  (Web Codecs AudioDecoder → AudioContext → speakers)
+    ↓  opus_encode_float()  (960 samples = 20 ms frames, 192 kbps VBR)
+    ├─→ packetQueue  (mutex-gated)  →  BroadcastThread  →  local WS clients  →  browser
+    └─→ relayPacketQueue  (mutex-gated)  →  CloudRelayClient  →  relay.js  →  remote browsers
+
+Local path:   plugin HTTP server (port 8766) serves listener HTML → browser WS → port 8765
+Cloud path:   relay.js (port 9000) ← cloudflared tunnel ← browser wss://xxx.trycloudflare.com
 ```
+
+Both paths are **fully independent** and can run simultaneously.
 
 ---
 
-## Key Libraries & Versions
+## Thread Model
 
-| Library | Version | Notes |
+| Thread | Name | Owns |
 |---|---|---|
-| JUCE | latest (sibling folder) | Framework |
-| libopus | v1.5.2 (via CPM) | Opus encoder |
-| ixwebsocket | v11.4.5 (via CPM) | WebSocket server |
+| DAW audio thread | host-managed | `processBlock()` — lock-free ring buffer writes only |
+| Encoder thread | `AudioStream Encoder` | `AudioEncoder::run()` — reads ring buffer, encodes, fills both queues |
+| Broadcast thread | `AudioStream Broadcast` | `BroadcastThread::run()` — pops `packetQueue`, sends to local WS clients |
+| HTTP thread | `AudioStream HTTP` | `HttpThread::run()` — serves static listener HTML page |
+| Relay client thread | `AudioStream Relay Client` | `CloudRelayClient::run()` — pops `relayPacketQueue`, sends to relay server |
+| Message/UI thread | JUCE-managed | `PluginEditor` — 2 Hz timer polling via `startTimerHz(2)` |
 
-### libopus Settings
-- Sample rate: **48 000 Hz** (`kOpusSampleRate`)
-- Frame size: **960 samples** (20 ms at 48 kHz) (`kOpusFrameSamples`)
-- Bitrate: **192 kbps VBR** (`kOpusBitrate`)
-- Application mode: `OPUS_APPLICATION_AUDIO` (music-optimised)
-- Complexity: 10 (highest quality)
-- Max packet buffer: 4 000 bytes (`kMaxPacketBytes`)
-- Max queued packets: 200 (~4 s headroom) (`kMaxQueuedPackets`)
-
-### ixwebsocket Build Options
-```cmake
-"USE_TLS OFF"
-"USE_ZLIB OFF"
-"IXWEBSOCKET_INSTALL OFF"
-"BUILD_SHARED_LIBS OFF"
-```
-TLS disabled for Phase 4/5 local streaming; will be enabled in Phase 6 for cloud relay.
+**Audio thread rules**: no allocations, no locks, no blocking. Only `AbstractFifo` ops and `AudioBuffer::copyFrom`.
 
 ---
 
-## Windows-Specific Gotchas
+## Key Constants (AudioEncoder)
 
-### 1. `ix::initNetSystem()` is mandatory
-ixwebsocket requires `WSAStartup` before any socket operations on Windows. JUCE's own
-Winsock initialisation does **not** cover ixwebsocket — they manage separate WSA reference
-counts. Call `ix::initNetSystem()` in `StreamServer` constructor and `ix::uninitNetSystem()`
-in the destructor.
+| Constant | Value | Meaning |
+|---|---|---|
+| `kOpusSampleRate` | 48 000 Hz | Fixed Opus output rate |
+| `kOpusFrameSamples` | 960 | 20 ms at 48 kHz |
+| `kOpusBitrate` | 192 000 bps | 192 kbps VBR stereo |
+| `kMaxPacketBytes` | 4 000 | Opus packet buffer |
+| `kMaxQueuedPackets` | 200 | ~4 s headroom per queue |
+| `ringBufferCapacity` | 192 000 | ~2 s @ 96 kHz, ~4 s @ 48 kHz |
 
-```cpp
-#include <ixwebsocket/IXNetSystem.h>
-StreamServer::StreamServer(AudioEncoder& encoder) : encoderRef(encoder) {
-    ix::initNetSystem();
-}
-StreamServer::~StreamServer() {
-    stopServer();
-    ix::uninitNetSystem();
-}
-```
+Encoder mode: `OPUS_APPLICATION_AUDIO` (music-optimised), complexity 10.
 
-### 2. `SO_REUSEADDR` on Windows ≠ Linux
-On Linux, `SO_REUSEADDR` allows `TIME_WAIT` reuse but still rejects a second bind to an
-occupied port. On **Windows**, it allows *any* socket to bind to an already-occupied port
-without error. This means `bind()` failure **cannot** be used to detect port conflicts
-between multiple plugin instances in the same DAW process.
+---
 
-**Fix**: Process-wide port registry (`std::set<int>` + `juce::CriticalSection`) in
-`StreamServer.cpp`. All instances share the same DAW process, so a static set works:
+## Dual Packet Queue Design
+
+`AudioEncoder::encodeFrame()` pushes every encoded packet to **two independent queues**:
+- `packetQueue` → consumed by `BroadcastThread` (local streaming)
+- `relayPacketQueue` → consumed by `CloudRelayClient` (cloud relay)
+
+If one consumer is inactive its queue fills to `kMaxQueuedPackets` then drops — bounded memory, no blocking. Both queues are drained in `stopEncoding()`.
+
+---
+
+## Multi-Instance Port Registry
+
+`SO_REUSEADDR` on Windows allows multiple sockets to bind the same port without error — `bind()` failure cannot detect conflicts between plugin instances. A **process-wide static registry** in `StreamServer.cpp` solves this:
 
 ```cpp
 namespace {
     juce::CriticalSection portRegistryLock;
     std::set<int> claimedWsPorts;
-    int claimWsPort(int preferredPort, int maxAttempts = 10);  // steps by 2
+    int claimWsPort(int preferred, int maxAttempts = 10);  // steps by 2
     void releaseWsPort(int port);
 }
 ```
 
-### 3. TCP RST / ERR_CONNECTION_ABORTED
-When `HttpThread` closes a socket before reading all bytes from the receive buffer, Windows
-sends a TCP RST instead of FIN. Chrome sees `ERR_CONNECTION_ABORTED`. Fix: always drain
-the full HTTP request (loop until `\r\n\r\n` found), then drain briefly after writing the
-response.
-
-### 4. IP address filtering in `getListenerURL()`
-`juce::IPAddress::getAllAddresses()` can return loopback (127.x), APIPA link-local
-(169.254.x — no router present), and multicast/reserved (224+). Skip all of these:
-
-```cpp
-if (s == "127.0.0.1")        continue; // loopback
-if (s.startsWith("169.254")) continue; // APIPA
-if (firstOctet >= 224)        continue; // multicast/reserved
-```
-
-### 5. JUCE `juce::String(const char*)` and non-ASCII characters
-`juce::String(const char*)` asserts that the input is valid ASCII (`CharPointer_ASCII::isValidString`).
-Any non-ASCII bytes (e.g. em-dash `—` = 0xE2 0x80 0x94 in UTF-8) cause an assertion crash
-in Debug builds. **Always use `juce::String::fromUTF8(ptr)` for strings containing
-non-ASCII characters** (e.g. the HTML template). Replace em-dashes with hyphens in
-regular string literals and DBG() calls.
-
-### 6. JUCE FontOptions API
-JUCE deprecated the old `juce::Font(name, size, style)` constructor. Use `FontOptions`:
-
-```cpp
-// Old (C4996 warning):
-juce::Font("Arial", 13.0f, juce::Font::bold)
-
-// New (correct):
-juce::Font(juce::FontOptions().withName("Arial").withHeight(13.0f).withStyle("Bold"))
-juce::Font(juce::FontOptions().withHeight(20.0f).withStyle("Bold"))
-juce::Font(juce::FontOptions().withName(juce::Font::getDefaultMonospacedFontName()).withHeight(13.0f))
-```
-
-### 7. `juce::jmin` with 3 arguments in MSVC
-MSVC cannot deduce the template type for `juce::jmin({a, b, c})` initializer-list syntax.
-Use nested calls instead:
-
-```cpp
-// FAILS on MSVC:
-juce::jmin({a, b, c})
-
-// Works:
-juce::jmin(a, juce::jmin(b, c))
-```
-
----
-
-## Multi-Instance Port Assignment
-
-Each plugin instance in the same DAW process gets an independent port pair:
+Port assignment per instance:
 
 | Instance | WS Port | HTTP Port |
 |---|---|---|
 | 1 | 8765 | 8766 |
 | 2 | 8767 | 8768 |
 | 3 | 8769 | 8770 |
-| … | … | … |
-
-Ports step by 2. The WS port is claimed from the registry; HTTP port = WS port + 1
-(derived from offset: `httpPort + (assignedWs - wsPort)`).
-
-Preferred ports are **persisted via `getStateInformation`/`setStateInformation`** (XML with
-`wsPort` and `httpPort` attributes) so each instance reclaims the same URL after DAW reload.
 
 ---
 
-## Thread Model
+## State Persistence (XML)
 
-| Thread | Name | Owns | Safety |
+`getStateInformation` / `setStateInformation` saves this XML:
+
+```xml
+<AudioStreamState
+    wsPort="8765"
+    httpPort="8766"
+    sessionId="3f8a2b4e1c7d"
+    listenerToken="a1b2c3d4e5f6g7h8"
+    relayUrl="ws://localhost:9000"
+    publicUrl="https://xxx.trycloudflare.com"
+/>
+```
+
+- `sessionId` — 12-char lowercase hex, generated once per instance via `generateHexString(12)`
+- `listenerToken` — 16-char lowercase hex, generated once per instance via `generateHexString(16)`
+- Both are generated in the constructor; `setStateInformation` overwrites them on project reload
+
+---
+
+## Cloud Relay
+
+### relay.js (Node.js, `relay/` folder)
+Single dependency: `ws ^8.18.0`. Start with `npm install` then `node relay.js` (or double-click `start-relay.bat`).
+
+| Route | Role |
+|---|---|
+| `WS /produce?session=<id>&token=<tok>` | Plugin connects here; sets session token |
+| `WS /listen?session=<id>&token=<tok>` | Browser connects here; token validated |
+| `GET /?session=<id>&token=<tok>` | Serves listener HTML with correct WSS URL injected |
+
+**Token flow**: first producer to connect sets `session.token`. All subsequent `/listen` connections must present the same token — rejected with code 4001 otherwise. Producers reconnecting with the same token are allowed.
+
+### CloudRelayClient
+- `connect(relayBaseUrl, sessionId, token)` — starts thread
+- Initial 5-second timeout; if not connected in time, thread exits cleanly
+- On first successful `Open`: enables `ix::WebSocket` auto-reconnect (1 s min, 5 s max back-off)
+- On mid-session drop: `reconnecting = true`, thread keeps running, ixwebsocket retries
+- Send loop pauses when not connected, resumes automatically on reconnect
+- `disconnect()` — disables auto-reconnect, stops WS, stops thread (up to 3 s wait)
+
+### Three relay states (for UI)
+| `isConnecting()` | `isConnected()` | `isReconnecting()` | UI meaning |
 |---|---|---|---|
-| DAW audio thread | (host-managed) | `processBlock()` | Lock-free writes to ring buffer only |
-| Encoder thread | `AudioStream Encoder` | `AudioEncoder::run()` | Reads ring buffer, writes packet queue |
-| Broadcast thread | `AudioStream Broadcast` | `BroadcastThread::run()` | Reads packet queue, sends over WS |
-| HTTP thread | `AudioStream HTTP` | `HttpThread::run()` | Serves static listener page |
-| Message/UI thread | (JUCE-managed) | `PluginEditor`, timers | GUI polling at 2 Hz |
+| true | false | false | Initial attempt — button disabled |
+| false | true | false | Live — button shows Disconnect |
+| false | false | true | Mid-session drop — button shows Disconnect, amber status |
+| false | false | false | Idle / stopped |
 
-**Audio thread rules**: no allocations, no locks, no blocking. Only `AbstractFifo` lock-free
-operations and `AudioBuffer::copyFrom`.
+### Share URL construction (`PluginEditor::buildShareUrl`)
+```
+query = "/?session=" + sessionId + "&token=" + listenerToken
+if publicUrl set:  shareUrl = publicUrl + query
+else:              shareUrl = server->getRelayListenerUrl()  (includes token via CloudRelayClient)
+```
 
----
-
-## Browser Client (Web Codecs)
-
-The HTTP server serves a self-contained HTML page (embedded in `StreamServer.cpp` as
-`kListenerHtmlTemplate`). Uses the browser-native **Web Codecs API** — no CDN, no internet
-required.
-
-- **Requires**: Chrome 94+ or Edge 94+ (or Firefox 130+)
-- **No WASM download**: `AudioDecoder` is built into the browser engine
-- Each WebSocket message = one raw Opus frame (20 ms, `type: 'key'`)
-- `EncodedAudioChunk` timestamp increments by 20 000 µs per packet
-- 150 ms initial jitter buffer (`nextTime = audioCtx.currentTime + 0.15`)
-- Audio meter updates at stride-4 for performance
+### Workflow to stream over internet
+1. `start-relay.bat` — starts relay on port 9000
+2. `start-cloudflared.bat` — exposes port 9000 via `https://xxx.trycloudflare.com`
+3. Plugin: relay field = `ws://localhost:9000`, public URL field = `https://xxx.trycloudflare.com`
+4. Click **Connect** → relay goes green
+5. Share URL (shown in plugin) = `https://xxx.trycloudflare.com/?session=<id>&token=<tok>`
+6. Remote browser opens URL → clicks Start Streaming → hears audio
 
 ---
 
-## GUI Layout (PluginEditor)
+## GUI Layout (PluginEditor, 400 × 330 px)
 
-Window: **400 × 200 px**, background `#1e1e1e`.
+Background: `#1e1e1e`. Divider line at y=168.
 
-| Element | Position | Description |
-|---|---|---|
-| Title "AudioStream" | y=12, h=24, centred | Bold, white, 20pt |
-| Subtitle "1032 Studios" | y=36, h=16, centred | Grey `#888`, 12pt |
-| Stream button | cx−100, y=68, 200×36 | Green `#4caf50` (start) / Red `#cc4444` (stop) |
-| URL label | row at y=122, w=300 | Monospaced, blue-tinted `#88aaee`, 13pt |
-| Copy button | row at y=122, w=54 | `#444`, white text |
-| Status label | y=160, full width | Green `#4caf50` (clients) / Grey `#888` (no clients or stopped) |
+**Local streaming section:**
 
-Timer polling: `startTimerHz(2)` — `updateUI()` called every 500 ms.
+| Element | y | Size | Notes |
+|---|---|---|---|
+| Title "AudioStream" | 12 | full width, h=24 | Bold white 20pt, centred |
+| "1032 Studios" | 36 | full width, h=16 | Grey `#888`, 12pt, centred |
+| Stream button | 68 | 200×34, centred | Green `#4caf50` / Red `#cc4444` |
+| Local URL label | 112 | w=300 | Mono, blue-tinted `#88aaee`, 13pt |
+| Local URL copy btn | 112 | w=54 | `#444` |
+| Local status label | 140 | full width, h=18 | Green (clients live) / grey |
+
+**Cloud relay section:**
+
+| Element | y | Size | Notes |
+|---|---|---|---|
+| "CLOUD RELAY" heading | 174 | h=14 | Bold grey `#666`, 11pt |
+| Relay URL field | 196 | w=288 | Editable mono, `ws://localhost:9000` |
+| Connect button | 196 | w=66 | Green/grey/red per state |
+| Public URL field | 228 | w=360 | Optional cloudflared URL, placeholder text |
+| Share URL label | 258 | w=300 | Blue-tinted, built from public URL + session + token |
+| Share URL copy btn | 258 | w=54 | `#444` |
+| Relay status label | 284 | full width, h=18 | Green/amber/grey per state |
+
+Timer: `startTimerHz(2)` → `updateUI()` + `updateRelayUI()` every 500 ms.
 
 ---
 
 ## Server Lifecycle
 
-The server is **not** started automatically. User clicks the GUI button:
-
-1. `PluginEditor::toggleStreaming()` → calls `server->startServer(preferredWsPort, preferredHttpPort)`
-2. `startServer()` claims a port from the registry, starts `BroadcastThread` + `HttpThread`
-3. On success, `processorRef.updatePreferredPorts()` records the actual bound ports
-4. `getStateInformation()` saves those ports to DAW project state
-
-The **encoder** starts/stops with DAW transport (`prepareToPlay` / `releaseResources`).  
-The **server** survives DAW transport stop/start — browsers stay connected.
+- **Encoder** starts/stops with DAW transport (`prepareToPlay` / `releaseResources`)
+- **Local server** (WS + HTTP) started/stopped by "Start Streaming" button only — survives DAW transport stop/start
+- **Cloud relay client** started/stopped by "Connect" / "Disconnect" button — independent of local server
+- Both streaming modes can run simultaneously
 
 ---
 
-## Phase Completion Status
+## Windows-Specific Gotchas
+
+### 1. `ix::initNetSystem()` is mandatory
+ixwebsocket needs `WSAStartup` before any socket ops. JUCE's own Winsock init does NOT cover ixwebsocket. Called in `StreamServer` constructor; `ix::uninitNetSystem()` in destructor.
+
+### 2. `SO_REUSEADDR` on Windows ≠ Linux
+On Windows, multiple sockets can bind the same port without error. Use the process-wide port registry — do NOT rely on `bind()` failure to detect conflicts.
+
+### 3. TCP RST / ERR_CONNECTION_ABORTED
+If any bytes remain unread in the receive buffer when the socket closes, Windows issues a TCP RST instead of graceful FIN. `HttpThread::serveRequest()` loops to read the full HTTP request before responding, then drains briefly after writing.
+
+### 4. IP address filtering in `getListenerURL()`
+`juce::IPAddress::getAllAddresses()` can return loopback (127.x), APIPA (169.254.x — no router), and multicast/reserved (≥224). All are skipped; falls back to `"localhost"`.
+
+### 5. `juce::String(const char*)` and non-ASCII
+Asserts `CharPointer_ASCII::isValidString` in Debug builds — crashes on any byte > 127 (e.g. em-dash). Use `juce::String::fromUTF8(ptr)` for the HTML template. Replace em-dashes with `-` in all `DBG()` strings.
+
+### 6. PowerShell falsely reports cmake exit code 1
+PowerShell sets `$?=false` when any native command writes to stderr, so a successful cmake build reports failure. Use `cmd.exe /d /c` in `tasks.json` instead.
+
+### 7. JUCE FontOptions API
+Old `Font(name, size, style)` constructor is deprecated (C4996). Use:
+```cpp
+juce::Font(juce::FontOptions().withHeight(20.0f).withStyle("Bold"))
+juce::Font(juce::FontOptions().withName(juce::Font::getDefaultMonospacedFontName()).withHeight(13.0f))
+```
+
+### 8. `juce::jmin` with 3 arguments in MSVC
+`juce::jmin({a, b, c})` initializer-list form fails to compile. Use nested calls:
+```cpp
+juce::jmin(a, juce::jmin(b, c))
+```
+
+### 9. ixwebsocket `wss://` requires `USE_TLS ON`
+Currently OFF. Plugin can only connect to `ws://` URLs. Cloudflare/VPS handle TLS on their side. For Phase 6c (plugin connecting directly to a remote VPS), TLS must be enabled and OpenSSL/mbedTLS linked.
+
+---
+
+## relay.js Node.js Notes
+
+- Node v24.15.0 installed at `C:\Program Files\nodejs\`
+- `url.parse()` is deprecated — use `new URL(req.url, 'http://x')` and `.searchParams.get()`
+- `cloudflared-windows-amd64.exe` lives in `relay/`
+- Batch files: `relay/start-relay.bat`, `relay/start-cloudflared.bat`
+- Run relay before cloudflared; run both before clicking Connect in plugin
+
+---
+
+## Phase Completion
 
 | Phase | Description | Status |
 |---|---|---|
-| 1 | CMake/JUCE/Pamplejuce project setup, libopus integration | ✅ Done |
+| 1 | CMake/JUCE/Pamplejuce setup, libopus | ✅ Done |
 | 2 | AudioEncoder — ring buffer, resampling, Opus encoding | ✅ Done |
 | 3 | Browser listener page (Web Codecs, no CDN) | ✅ Done |
-| 4 | Local WebSocket relay (BroadcastThread, HttpThread) | ✅ Done |
-| 5 | Plugin GUI + multi-instance support + state persistence | ✅ Done |
-| 6a | Cloud relay via Cloudflare Tunnel | 🔜 Next |
-| 6b | Move relay to VPS for permanent URL | 🔜 Later |
+| 4 | Local WebSocket + HTTP server | ✅ Done |
+| 5 | Plugin GUI + multi-instance port registry + state persistence | ✅ Done |
+| 6a | Cloud relay (relay.js + CloudRelayClient + GUI) | ✅ Done |
+| 6b | Auto-reconnect + token-based listener protection | ✅ Done |
+| 6c | VPS for permanent relay URL | 🔜 Next |
 
 ---
 
-## Phase 6 Plan (Cloud Relay)
+## Next Steps (Phase 6c and beyond)
 
-Architecture:
-```
-Plugin (ix::WebSocket client)
-    → POST Opus frames to localhost:9000/produce?session=<uuid>
-Node.js relay server (port 9000)
-    ← cloudflared tunnel → https://abc.trycloudflare.com
-Browser → wss://abc.trycloudflare.com/listen?session=<uuid>
-```
+**Phase 6c — VPS permanent relay**
+Deploy `relay/relay.js` to a cheap always-on server (Fly.io free tier, Railway ~$5/mo, DigitalOcean $4/mo). Plugin default relay URL becomes the VPS address. Needs `USE_TLS ON` in CMakeLists.txt if the plugin connects directly to `wss://` (requires OpenSSL or mbedTLS).
 
-Three pieces to build:
-1. **`relay/relay.js`** — ~70-line Node.js server with `/produce`, `/listen`, `/` routes
-2. **`CloudRelayClient`** — new C++ class using `ix::WebSocket` as a client pushing Opus packets
-3. **GUI additions** — relay URL text field + Connect button in `PluginEditor`
-
-Session IDs (UUID per instance, persisted in state) differentiate multiple simultaneous streams.
+**Other candidates**
+- Latency tuning — expose jitter buffer size as a GUI slider (currently hardcoded 150 ms in browser JS)
+- `OPUS_APPLICATION_RESTRICTED_LOWDELAY` mode option for monitoring use cases
+- Windows installer / packaging (NSIS or Pamplejuce packaging pipeline)
+- AAX format (requires Avid developer agreement)
 
 ---
-
-## Realtime Safety Checklist
-
-For anything in `processBlock`:
-- ✅ Only `AbstractFifo::prepareToWrite` / `finishedWrite` (lock-free)
-- ✅ Only `AudioBuffer::copyFrom` (no allocation)
-- ❌ No `new`, `delete`, `malloc`
-- ❌ No `std::mutex`, `juce::CriticalSection`
-- ❌ No blocking calls, no DBG()
-
----
-
-## Build Commands Reference
-
-```bash
-# Full Debug build (used with F5 / preLaunchTask)
-cmake --build "D:\Program Files\Plugin Dev\AudioStream\build" --config Debug
-
-# CMake configure (if CMakeLists.txt changes)
-cmake -B "D:\Program Files\Plugin Dev\AudioStream\build" -S "D:\Program Files\Plugin Dev\AudioStream"
-```
 
 ## Code Style
 
-`.clang-format`: Allman-style braces, 4-space indentation, no column limit.
-
-Treat all compile warnings as errors — resolve before considering a task complete.
-
-LSP/clangd often reports false-positive diagnostics (undeclared identifiers, file not found)
-because it lacks full context of the JUCE module system. Ignore these unless the actual
-CMake build fails.
+`.clang-format`: Allman braces, 4-space indent, no column limit.
+Treat all compile warnings as errors. Resolve before considering a task done.
+LSP/clangd false positives (undeclared identifiers etc.) are normal — ignore unless the actual CMake build fails.
