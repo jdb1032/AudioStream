@@ -6,6 +6,7 @@
 #include <memory>
 
 class AudioEncoder;
+class CloudRelayClient; // forward-declare — full definition in StreamServer.cpp
 
 //==============================================================================
 /**
@@ -31,7 +32,14 @@ public:
     ~StreamServer();
 
     //==========================================================================
-    void startServer (int wsPort = 8765, int httpPort = 8766);
+    // name / passcode / sampleRate / channels are baked into the listener HTML and
+    // validated by the WebSocket server.  Fields are locked by the editor once streaming.
+    void startServer (int wsPort        = 8765,
+                      int httpPort      = 8766,
+                      const juce::String& streamName   = "My Stream",
+                      const juce::String& passcode     = {},
+                      int hostSampleRate               = 48000,
+                      int numChannels                  = 2);
     void stopServer();
 
     bool isRunning() const noexcept;
@@ -42,6 +50,24 @@ public:
     int  getNumConnectedClients() const noexcept { return numClients.load(); }
     int  getWsPort()              const noexcept { return currentWsPort; }
     int  getHttpPort()            const noexcept { return currentHttpPort; }
+
+    //==========================================================================
+    // Cloud relay — connects the plugin to a relay server as a WebSocket producer.
+    // Independent of the local WS/HTTP servers; either or both can run at once.
+
+    void connectRelay    (const juce::String& relayBaseUrl,
+                          const juce::String& sessionId,
+                          const juce::String& token      = {},
+                          const juce::String& streamName = {},
+                          const juce::String& passcode   = {},
+                          int  hostSampleRate            = 48000,
+                          int  numChannels               = 2);
+    void disconnectRelay ();
+
+    bool         isRelayConnected()   const noexcept;
+    bool         isRelayConnecting()  const noexcept;
+    bool         isRelayReconnecting() const noexcept;
+    juce::String getRelayListenerUrl() const;
 
 private:
     //==========================================================================
@@ -54,8 +80,9 @@ private:
     //==========================================================================
     AudioEncoder& encoderRef;
 
-    std::unique_ptr<BroadcastThread> broadcastThread;
-    std::unique_ptr<HttpThread>      httpThread;
+    std::unique_ptr<BroadcastThread>  broadcastThread;
+    std::unique_ptr<HttpThread>       httpThread;
+    std::unique_ptr<CloudRelayClient> relayClient;
 
     std::atomic<int> numClients { 0 };
     int currentWsPort   { 8765 };
@@ -63,6 +90,10 @@ private:
 
     // The HTML page — built once in startServer() with the correct port baked in.
     juce::String listenerHtml;
+
+    // Cached metadata set at startServer() time; used when rebuilding HTML.
+    juce::String streamName;
+    juce::String streamPasscode;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StreamServer)
 };

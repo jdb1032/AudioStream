@@ -75,6 +75,28 @@ public:
         preferredHttpPort = http;
     }
 
+    // Cloud relay session — sessionId is generated once per instance and
+    // persisted so the same URL survives DAW save/reload.
+    const juce::String& getSessionId()      const noexcept { return sessionId; }
+    const juce::String& getListenerToken()  const noexcept { return listenerToken; }
+    const juce::String& getRelayUrl()       const noexcept { return preferredRelayUrl; }
+    void  setRelayUrl  (const juce::String& u)    noexcept { preferredRelayUrl = u; }
+
+    // Optional public-facing URL (cloudflared / VPS) used to build the share link.
+    // When empty the share link falls back to the local relay listener URL.
+    const juce::String& getPublicUrl()    const noexcept { return publicRelayUrl; }
+    void  setPublicUrl  (const juce::String& u) noexcept { publicRelayUrl = u; }
+
+    // Stream metadata — name shown on the listener page; passcode gates WS access.
+    // Both are locked (read-only) once streaming has started.
+    const juce::String& getStreamName()     const noexcept { return streamName; }
+    void  setStreamName    (const juce::String& n) noexcept { streamName = n; }
+    const juce::String& getStreamPasscode() const noexcept { return streamPasscode; }
+    void  setStreamPasscode(const juce::String& p) noexcept { streamPasscode = p; }
+
+    // Number of audio channels, set by the host in prepareToPlay.
+    int  getNumChannels() const noexcept { return numChannels; }
+
 private:
     // Owns the encoding thread and Opus state.
     std::unique_ptr<AudioEncoder> audioEncoder;
@@ -89,8 +111,14 @@ private:
     int numChannels { 2 };
 
     // Saved in getStateInformation / restored in setStateInformation.
-    int preferredWsPort   { 8765 };
-    int preferredHttpPort { 8766 };
+    int          preferredWsPort   { 8765 };
+    int          preferredHttpPort { 8766 };
+    juce::String sessionId;                                  // generated once, then persisted
+    juce::String listenerToken;                              // random 16-char hex; required to listen
+    juce::String preferredRelayUrl { "ws://localhost:9000" };
+    juce::String publicRelayUrl;                             // cloudflared / VPS public URL
+    juce::String streamName     { "My Stream" };             // displayed on listener page
+    juce::String streamPasscode;                             // empty = no passcode
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginProcessor)
 };

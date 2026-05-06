@@ -1,0 +1,12 @@
+{
+  "name": "audiostream-relay",
+  "version": "1.0.0",
+  "description": "AudioStream cloud relay server — bridges plugin WebSocket output to browser listeners",
+  "main": "relay.js",
+  "scripts": {
+    "start": "node relay.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

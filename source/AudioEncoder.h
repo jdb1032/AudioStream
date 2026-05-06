@@ -42,7 +42,8 @@ public:
     // Called by the network thread to consume encoded Opus packets.
     // Returns true and fills packetOut if a packet was available; false if empty.
 
-    bool popPacket (std::vector<uint8_t>& packetOut);
+    bool popPacket        (std::vector<uint8_t>& packetOut); // local WS broadcast
+    bool popPacketForRelay (std::vector<uint8_t>& packetOut); // cloud relay
 
     //==========================================================================
     // Diagnostics — safe to call from any thread.
@@ -92,9 +93,16 @@ private:
     // Interleaved float input for opus_encode_float: [L0,R0,L1,R1,...]
     std::vector<float> interleavedInput;
 
-    // --- Packet queue (encoder thread → network thread) ----------------------
+    // --- Packet queues (encoder thread → consumer threads) -------------------
+    // packetQueue      — consumed by BroadcastThread (local WebSocket)
+    // relayPacketQueue — consumed by CloudRelayClient (cloud relay)
+    // Each packet is pushed to BOTH queues; each consumer pops independently.
     mutable juce::CriticalSection packetLock;
     std::queue<std::vector<uint8_t>> packetQueue;
+
+    mutable juce::CriticalSection relayPacketLock;
+    std::queue<std::vector<uint8_t>> relayPacketQueue;
+
     static constexpr int kMaxQueuedPackets = 200; // ~4 s of headroom at 20 ms/frame
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEncoder)

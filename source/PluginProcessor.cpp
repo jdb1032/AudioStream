@@ -4,6 +4,21 @@
 #include "PluginEditor.h"
 
 //==============================================================================
+namespace
+{
+    // Generates a random lowercase hex string of the requested character length.
+    // Called once per plugin instance; results are persisted in project state.
+    juce::String generateHexString (int chars)
+    {
+        juce::Random rng;
+        juce::String s;
+        while (s.length() < chars)
+            s += juce::String::toHexString (rng.nextInt()).paddedLeft ('0', 8);
+        return s.substring (0, chars).toLowerCase();
+    }
+} // namespace
+
+//==============================================================================
 PluginProcessor::PluginProcessor()
     : AudioProcessor (BusesProperties()
                     #if ! JucePlugin_IsMidiEffect
@@ -16,6 +31,11 @@ PluginProcessor::PluginProcessor()
 {
     audioEncoder = std::make_unique<AudioEncoder> (*this);
     streamServer = std::make_unique<StreamServer> (*audioEncoder);
+
+    // Generate session ID (12 hex chars) and listener token (16 hex chars).
+    // setStateInformation() overwrites these with saved values on DAW project reload.
+    sessionId     = generateHexString (12);
+    listenerToken = generateHexString (16);
 }
 
 PluginProcessor::~PluginProcessor()
@@ -178,8 +198,14 @@ void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
                                                          : preferredHttpPort;
 
     juce::XmlElement xml ("AudioStreamState");
-    xml.setAttribute ("wsPort",   wsPort);
-    xml.setAttribute ("httpPort", httpPort);
+    xml.setAttribute ("wsPort",    wsPort);
+    xml.setAttribute ("httpPort",  httpPort);
+    xml.setAttribute ("sessionId",     sessionId);
+    xml.setAttribute ("listenerToken", listenerToken);
+    xml.setAttribute ("relayUrl",      preferredRelayUrl);
+    xml.setAttribute ("publicUrl",     publicRelayUrl);
+    xml.setAttribute ("streamName",    streamName);
+    xml.setAttribute ("streamPasscode", streamPasscode);
     copyXmlToBinary (xml, destData);
 }
 
@@ -187,8 +213,21 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
     {
-        preferredWsPort   = xml->getIntAttribute ("wsPort",   8765);
-        preferredHttpPort = xml->getIntAttribute ("httpPort", 8766);
+        preferredWsPort   = xml->getIntAttribute    ("wsPort",    8765);
+        preferredHttpPort = xml->getIntAttribute    ("httpPort",  8766);
+        preferredRelayUrl = xml->getStringAttribute ("relayUrl",  "ws://localhost:9000");
+        publicRelayUrl    = xml->getStringAttribute ("publicUrl", "");
+
+        const juce::String savedSession = xml->getStringAttribute ("sessionId");
+        if (savedSession.isNotEmpty()) sessionId = savedSession;
+
+        const juce::String savedToken = xml->getStringAttribute ("listenerToken");
+        if (savedToken.isNotEmpty()) listenerToken = savedToken;
+
+        const juce::String savedName = xml->getStringAttribute ("streamName");
+        if (savedName.isNotEmpty()) streamName = savedName;
+
+        streamPasscode = xml->getStringAttribute ("streamPasscode", "");
     }
 }
 

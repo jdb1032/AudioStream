@@ -9,7 +9,7 @@ Update it at the end of every phase before running `/compact`.
 
 **AudioStream** by **1032 Studios** — a Windows DAW audio insert plugin that streams live audio from any DAW track to a browser tab over LAN or the internet (similar to Waves Stream / Audiomovers Listento). Built with CMake, JUCE, libopus, and ixwebsocket on the Pamplejuce template.
 
-**Phases 1–6b are complete and working.**
+**Phases 1–7 are complete and working.**
 
 ---
 
@@ -159,6 +159,8 @@ Port assignment per instance:
     listenerToken="a1b2c3d4e5f6g7h8"
     relayUrl="ws://localhost:9000"
     publicUrl="https://xxx.trycloudflare.com"
+    streamName="My Stream"
+    streamPasscode=""
 />
 ```
 
@@ -175,16 +177,22 @@ Single dependency: `ws ^8.18.0`. Start with `npm install` then `node relay.js` (
 
 | Route | Role |
 |---|---|
-| `WS /produce?session=<id>&token=<tok>` | Plugin connects here; sets session token |
-| `WS /listen?session=<id>&token=<tok>` | Browser connects here; token validated |
-| `GET /?session=<id>&token=<tok>` | Serves listener HTML with correct WSS URL injected |
+| `WS /produce?session=<id>&token=<tok>[&passcode=<pc>]` | Plugin connects here; sets session token and passcode |
+| `WS /listen?session=<id>&token=<tok>[&passcode=<pc>]` | Browser connects here; token + passcode validated |
+| `GET /?session=<id>&token=<tok>` | Serves listener HTML with correct WSS URL + `REQUIRES_PASSCODE` injected |
 
-**Token flow**: first producer to connect sets `session.token`. All subsequent `/listen` connections must present the same token — rejected with code 4001 otherwise. Producers reconnecting with the same token are allowed.
+**Token flow**: first producer sets `session.token`. All subsequent `/listen` must match — rejected 4001 otherwise.
+
+**Passcode flow**: first producer sets `session.passcode` (empty = no passcode). `/listen` connections with wrong passcode are rejected with close code **4003**. Browser detects 4003, shows "Incorrect passcode" message and re-enables the passcode input.
+
+**Session registry fields**: `{ producer, listeners: Set, token, passcode, meta }` — `meta` stores the last metadata JSON string (forwarded to new listeners on connect).
 
 ### CloudRelayClient
-- `connect(relayBaseUrl, sessionId, token)` — starts thread
-- Initial 5-second timeout; if not connected in time, thread exits cleanly
-- On first successful `Open`: enables `ix::WebSocket` auto-reconnect (1 s min, 5 s max back-off)
+- `connect(relayBaseUrl, sessionId, token, streamName, passcode, hostSampleRate, numChannels)` — starts thread
+- `passcode` (if non-empty) appended to produce URL: `/produce?session=...&token=...&passcode=...`
+- After first successful `Open`: sends metadata JSON text frame to relay (relay stores + forwards to listeners)
+- Metadata JSON: `{"type":"meta","name":"...","sampleRate":44100,"channels":2}`
+- Enables `ix::WebSocket` auto-reconnect (1 s min, 5 s max back-off) on first Open
 - On mid-session drop: `reconnecting = true`, thread keeps running, ixwebsocket retries
 - Send loop pauses when not connected, resumes automatically on reconnect
 - `disconnect()` — disables auto-reconnect, stops WS, stops thread (up to 3 s wait)
@@ -214,9 +222,9 @@ else:              shareUrl = server->getRelayListenerUrl()  (includes token via
 
 ---
 
-## GUI Layout (PluginEditor, 400 × 330 px)
+## GUI Layout (PluginEditor, 400 × 360 px)
 
-Background: `#1e1e1e`. Divider line at y=168.
+Background: `#1e1e1e`. Divider line at y=192.
 
 **Local streaming section:**
 
@@ -224,22 +232,24 @@ Background: `#1e1e1e`. Divider line at y=168.
 |---|---|---|---|
 | Title "AudioStream" | 12 | full width, h=24 | Bold white 20pt, centred |
 | "1032 Studios" | 36 | full width, h=16 | Grey `#888`, 12pt, centred |
-| Stream button | 68 | 200×34, centred | Green `#4caf50` / Red `#cc4444` |
-| Local URL label | 112 | w=300 | Mono, blue-tinted `#88aaee`, 13pt |
-| Local URL copy btn | 112 | w=54 | `#444` |
-| Local status label | 140 | full width, h=18 | Green (clients live) / grey |
+| Stream name field | 62 | w=270, h=24 | Editable mono; default "My Stream"; **locked while streaming** |
+| Passcode field | 62 | w=84, h=24 | Optional 4-6 char alphanumeric; locked while streaming |
+| Stream button | 94 | 200×34, centred | Green `#4caf50` / Red `#cc4444` |
+| Local URL label | 138 | w=300 | Mono, blue-tinted `#88aaee`, 13pt |
+| Local URL copy btn | 138 | w=54 | `#444` |
+| Local status label | 164 | full width, h=18 | Green (clients live) / grey |
 
 **Cloud relay section:**
 
 | Element | y | Size | Notes |
 |---|---|---|---|
-| "CLOUD RELAY" heading | 174 | h=14 | Bold grey `#666`, 11pt |
-| Relay URL field | 196 | w=288 | Editable mono, `ws://localhost:9000` |
-| Connect button | 196 | w=66 | Green/grey/red per state |
-| Public URL field | 228 | w=360 | Optional cloudflared URL, placeholder text |
-| Share URL label | 258 | w=300 | Blue-tinted, built from public URL + session + token |
-| Share URL copy btn | 258 | w=54 | `#444` |
-| Relay status label | 284 | full width, h=18 | Green/amber/grey per state |
+| "CLOUD RELAY" heading | 198 | h=14 | Bold grey `#666`, 11pt |
+| Relay URL field | 220 | w=288 | Editable mono, `ws://localhost:9000` |
+| Connect button | 220 | w=66 | Green/grey/red per state |
+| Public URL field | 252 | w=360 | Optional cloudflared URL, placeholder text |
+| Share URL label | 282 | w=300 | Blue-tinted, built from public URL + session + token |
+| Share URL copy btn | 282 | w=54 | `#444` |
+| Relay status label | 312 | full width, h=18 | Green/amber/grey per state |
 
 Timer: `startTimerHz(2)` → `updateUI()` + `updateRelayUI()` every 500 ms.
 
@@ -313,6 +323,7 @@ Currently OFF. Plugin can only connect to `ws://` URLs. Cloudflare/VPS handle TL
 | 5 | Plugin GUI + multi-instance port registry + state persistence | ✅ Done |
 | 6a | Cloud relay (relay.js + CloudRelayClient + GUI) | ✅ Done |
 | 6b | Auto-reconnect + token-based listener protection | ✅ Done |
+| 7 | Stream name, passcode, latency picker, volume fader, stream info | ✅ Done |
 | 6c | VPS for permanent relay URL | 🔜 Next |
 
 ---
@@ -322,8 +333,60 @@ Currently OFF. Plugin can only connect to `ws://` URLs. Cloudflare/VPS handle TL
 **Phase 6c — VPS permanent relay**
 Deploy `relay/relay.js` to a cheap always-on server (Fly.io free tier, Railway ~$5/mo, DigitalOcean $4/mo). Plugin default relay URL becomes the VPS address. Needs `USE_TLS ON` in CMakeLists.txt if the plugin connects directly to `wss://` (requires OpenSSL or mbedTLS).
 
+## Phase 7 — Listener UX features (done)
+
+### Browser listener page (both local HTTP and relay)
+Identical HTML/JS served on both paths. Key variables injected at serve time:
+- `WS_PORT` (local) or `WS_URL_BASE` (relay) — WebSocket endpoint
+- `REQUIRES_PASSCODE` — `true`/`false`; shows passcode input section when true
+
+**Latency picker** (shown before connecting, always visible):
+- "Conservative (150 ms)" — default, matches previous behaviour
+- "Low Latency (60 ms)" — smaller jitter buffer, tighter scheduling
+- Controls `jitterMs` variable; used in `ws.onopen` (`nextTime = currentTime + jitterMs/1000`) and resync (`now + jitterMs/2000`)
+
+**Volume fader** (hidden until WS opens, then shown):
+- Range slider 0–100; default 86 ≈ 0 dB
+- `sliderToGain(v)`: `v=0` → gain 0 (mute/-inf dB); `v=1..100` → dB = −60+(v/100)×70 (v=86→0 dB, v=100→+10 dB)
+- `gainNode = audioCtx.createGain()` inserted between decoder output and `audioCtx.destination`
+
+**Stream name** (h1, updates via metadata WebSocket text frame):
+- Default: "AudioStream"; updated to `meta.name` when relay/server sends metadata
+
+**Stream info** (p.stream-info, e.g. "44 100 Hz • Stereo"):
+- Updated from `meta.sampleRate` + `meta.channels`
+
+**Passcode** (shown when `REQUIRES_PASSCODE=true`):
+- Monospaced input, maxlength=6, Enter key triggers connect
+- Passcode appended to WS URL: `/?passcode=<input>` (local) or `&passcode=<input>` (relay)
+- Server closes with code **4003** on mismatch; browser shows "Incorrect passcode - try again"
+
+### Plugin (sender) changes
+
+**Stream name field** — `streamNameField` (TextEditor, 270 px, row y=62):
+- Default text "My Stream"; `setInputRestrictions` not applied (any text allowed)
+- Disabled (`setEnabled(false)`) once streaming starts
+
+**Passcode field** — `streamPasscodeField` (TextEditor, 84 px, row y=62):
+- `setInputRestrictions(6, "[A-Za-z0-9]")` — max 6 alphanumeric chars
+- Disabled once streaming starts
+
+Both fields are saved to PluginProcessor state and persisted in project XML.
+
+### BroadcastThread (local path)
+- `start(port, passcode, metaJson)` — accepts expected passcode and metadata JSON string
+- On `Open` callback: validates passcode from `msg->openInfo.uri` (query param `passcode=`); closes 4003 if wrong; marks accepted via `acceptedIds` set (UUID from `state->getId()`); sends `metaJson` as text frame
+- On `Close` callback: only decrements `numClients` for accepted IDs (avoids counting rejected clients)
+- Thread-safety: `std::mutex acceptedMutex` guards `std::set<std::string> acceptedIds`
+
+### relay.js changes
+- Session: `{ producer, listeners, token, passcode, meta }` — `meta` stores last producer text message
+- Producer `/produce`: extracts `passcode` param, stores in `session.passcode` on first connect
+- Producer message: text frames stored in `session.meta` + forwarded to all listeners immediately
+- Listener `/listen`: validates passcode, closes 4003 if wrong; sends `session.meta` immediately on connect
+- HTTP GET `/`: injects `%%REQUIRES_PASSCODE%%` based on `session.passcode !== ''`
+
 **Other candidates**
-- Latency tuning — expose jitter buffer size as a GUI slider (currently hardcoded 150 ms in browser JS)
 - `OPUS_APPLICATION_RESTRICTED_LOWDELAY` mode option for monitoring use cases
 - Windows installer / packaging (NSIS or Pamplejuce packaging pipeline)
 - AAX format (requires Avid developer agreement)

@@ -67,10 +67,17 @@ void AudioEncoder::stopEncoding()
 
     destroyOpusEncoder();
 
-    // Drain any buffered packets so the next session starts clean.
-    juce::ScopedLock sl (packetLock);
-    while (! packetQueue.empty())
-        packetQueue.pop();
+    // Drain both queues so the next session starts clean.
+    {
+        juce::ScopedLock sl (packetLock);
+        while (! packetQueue.empty())
+            packetQueue.pop();
+    }
+    {
+        juce::ScopedLock sl (relayPacketLock);
+        while (! relayPacketQueue.empty())
+            relayPacketQueue.pop();
+    }
 }
 
 //==============================================================================
@@ -226,13 +233,20 @@ void AudioEncoder::encodeFrame()
     packet.resize ((size_t) bytesEncoded);
 
     // -------------------------------------------------------------------------
-    // 5. Push encoded packet to the queue for the network thread.
-    //    If the queue is full, silently drop — the network thread is behind.
+    // 5. Push encoded packet to both consumer queues.
+    //    Local broadcast (BroadcastThread) and cloud relay (CloudRelayClient)
+    //    consume independently.  If either queue is full the oldest data is
+    //    simply not pushed — the consumer is behind and will catch up.
     // -------------------------------------------------------------------------
     {
         juce::ScopedLock sl (packetLock);
         if ((int) packetQueue.size() < kMaxQueuedPackets)
-            packetQueue.push (std::move (packet));
+            packetQueue.push (packet); // copy — relay queue also needs it
+    }
+    {
+        juce::ScopedLock sl (relayPacketLock);
+        if ((int) relayPacketQueue.size() < kMaxQueuedPackets)
+            relayPacketQueue.push (std::move (packet));
     }
 }
 
@@ -245,6 +259,17 @@ bool AudioEncoder::popPacket (std::vector<uint8_t>& packetOut)
 
     packetOut = std::move (packetQueue.front());
     packetQueue.pop();
+    return true;
+}
+
+bool AudioEncoder::popPacketForRelay (std::vector<uint8_t>& packetOut)
+{
+    juce::ScopedLock sl (relayPacketLock);
+    if (relayPacketQueue.empty())
+        return false;
+
+    packetOut = std::move (relayPacketQueue.front());
+    relayPacketQueue.pop();
     return true;
 }
 
